@@ -1,0 +1,6 @@
+{
+  "name": "ClassExam — Ôn tập & Kiểm tra trên lớp",
+  "description": "Chương trình ôn tập kiểm tra trực tuyến trên lớp hỗ trợ đề PDF Google Drive, 4 dạng trắc nghiệm, quét mã QR, bảng xếp hạng trực tiếp và xuất Excel trên nền tảng Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

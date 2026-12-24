@@ -1,0 +1,445 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitive Helpers
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'mrtran661@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidQuestionList(list) {
+      return list is list
+        && list.size() >= 1
+        && list.size() <= 100
+        && list[0] is map;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidAdminUser(data, docId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == docId
+        && isValidString(data.displayName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTeacherAccount(data) {
+      return data.keys().hasAll([
+          'displayName', 'subject', 'username', 'active',
+          'ownerUid', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'displayName', 'subject', 'username', 'active',
+          'ownerUid', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.displayName, 1, 120)
+        && isValidString(data.subject, 1, 80)
+        && isValidString(data.username, 3, 48)
+        && data.username.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.active is bool
+        && isValidId(data.ownerUid)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherCredentials(data) {
+      return data.keys().hasAll(['email', 'accessCode', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'accessCode', 'ownerUid', 'updatedAt'])
+        && data.email is string && data.email.size() <= 160
+        && isValidString(data.accessCode, 4, 64)
+        && isValidId(data.ownerUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'title', 'subject', 'grade', 'driveUrl', 'embedUrl',
+          'durationMinutes', 'questions', 'teacherId', 'teacherName',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'subject', 'grade', 'driveUrl', 'embedUrl',
+          'durationMinutes', 'questions', 'teacherId', 'teacherName',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.title, 1, 180)
+        && isValidString(data.subject, 1, 80)
+        && isValidString(data.grade, 1, 40)
+        && data.driveUrl is string && data.driveUrl.size() <= 1000
+        && data.embedUrl is string && data.embedUrl.size() <= 1000
+        && data.durationMinutes is number
+        && data.durationMinutes >= 1 && data.durationMinutes <= 300
+        && isValidQuestionList(data.questions)
+        && isValidId(data.teacherId)
+        && isValidString(data.teacherName, 1, 120)
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizSession(data) {
+      return data.keys().hasAll([
+          'examId', 'examTitle', 'examSubject', 'examEmbedUrl', 'questions',
+          'roomCode', 'status', 'durationSeconds', 'startedAtMs', 'endedAtMs',
+          'ownerUid', 'teacherName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'examId', 'examTitle', 'examSubject', 'examEmbedUrl', 'questions',
+          'roomCode', 'status', 'durationSeconds', 'startedAtMs', 'endedAtMs',
+          'ownerUid', 'teacherName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.examId)
+        && isValidString(data.examTitle, 1, 180)
+        && isValidString(data.examSubject, 1, 80)
+        && data.examEmbedUrl is string && data.examEmbedUrl.size() <= 1000
+        && isValidQuestionList(data.questions)
+        && isValidString(data.roomCode, 4, 12)
+        && data.roomCode.matches('^[A-Z0-9]+$')
+        && data.status in ['waiting', 'active', 'finished']
+        && data.durationSeconds is number
+        && data.durationSeconds >= 60 && data.durationSeconds <= 18000
+        && data.startedAtMs is number && data.startedAtMs >= 0
+        && data.endedAtMs is number && data.endedAtMs >= 0
+        && isValidId(data.ownerUid)
+        && isValidString(data.teacherName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'studentName', 'studentClass', 'avatarId', 'status',
+          'answers', 'score', 'maxScore', 'correctCount', 'totalQuestions',
+          'answeredCount', 'elapsedSeconds', 'startedAtMs', 'submittedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'studentName', 'studentClass', 'avatarId', 'status',
+          'answers', 'score', 'maxScore', 'correctCount', 'totalQuestions',
+          'answeredCount', 'elapsedSeconds', 'startedAtMs', 'submittedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && isValidString(data.studentName, 1, 100)
+        && isValidString(data.studentClass, 1, 32)
+        && isValidString(data.avatarId, 1, 32)
+        && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.status in ['in_progress', 'submitted']
+        && data.answers is map && data.answers.size() <= 100
+        && data.score is number && data.score >= 0 && data.score <= 1000
+        && data.maxScore is number && data.maxScore > 0 && data.maxScore <= 1000
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 100
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 100
+        && data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 100
+        && data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.startedAtMs is number && data.startedAtMs >= 0
+        && data.submittedAtMs is number && data.submittedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // 1. /admins/{uid}
+    // ---------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(uid)
+        && isValidAdminUser(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(uid)
+        && isValidAdminUser(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName']);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------------------------------------------------------
+    // 2. /teachers/{teacherId} & isolated PII subcollection
+    // ---------------------------------------------------------
+    match /teachers/{teacherId} {
+      allow get: if isVerified()
+        && isValidId(teacherId)
+        && (isAdmin() || existing().ownerUid == request.auth.uid || existing().createdBy == request.auth.uid);
+      allow list: if isVerified()
+        && (isAdmin() || existing().ownerUid == request.auth.uid || existing().createdBy == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(teacherId)
+        && isValidTeacherAccount(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerified()
+        && isValidId(teacherId)
+        && isValidTeacherAccount(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().active == existing().active
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'subject', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(teacherId)
+        && (isAdmin() || existing().createdBy == request.auth.uid);
+
+      match /private/{docName} {
+        allow get: if isVerified()
+          && isValidId(teacherId)
+          && docName == 'credentials'
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/teachers/$(teacherId)).data.createdBy == request.auth.uid
+            || get(/databases/$(database)/documents/teachers/$(teacherId)).data.ownerUid == request.auth.uid
+          );
+        allow create: if isVerified()
+          && isValidId(teacherId)
+          && docName == 'credentials'
+          && isValidTeacherCredentials(incoming())
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || getAfter(/databases/$(database)/documents/teachers/$(teacherId)).data.createdBy == request.auth.uid
+          );
+        allow update: if isVerified()
+          && isValidId(teacherId)
+          && docName == 'credentials'
+          && isValidTeacherCredentials(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'accessCode', 'ownerUid', 'updatedAt'])
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/teachers/$(teacherId)).data.createdBy == request.auth.uid
+          );
+        allow delete: if isVerified()
+          && isValidId(teacherId)
+          && docName == 'credentials'
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/teachers/$(teacherId)).data.createdBy == request.auth.uid
+          );
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 3. /exams/{examId}
+    // ---------------------------------------------------------
+    match /exams/{examId} {
+      allow get: if isVerified()
+        && isValidId(examId)
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isVerified()
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'subject', 'grade', 'driveUrl', 'embedUrl',
+              'durationMinutes', 'questions', 'teacherId', 'teacherName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(examId)
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // ---------------------------------------------------------
+    // 4. /sessions/{sessionId} & /submissions/{submissionId}
+    // ---------------------------------------------------------
+    match /sessions/{sessionId} {
+      // Single-doc get by exact QR sessionId allows classroom students to load their quiz
+      allow get: if isValidId(sessionId)
+        && existing().status in ['waiting', 'active', 'finished'];
+      allow list: if isVerified()
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(sessionId)
+        && isValidQuizSession(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && (
+          isAdmin()
+          || get(/databases/$(database)/documents/exams/$(incoming().examId)).data.ownerUid == request.auth.uid
+        );
+      allow update: if isVerified()
+        && isValidId(sessionId)
+        && isValidQuizSession(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().examId == existing().examId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && existing().status != 'finished'
+            && (
+              // Action: Start session
+              (
+                existing().status == 'waiting'
+                && incoming().status == 'active'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'durationSeconds', 'startedAtMs', 'updatedAt'
+                ])
+              )
+              ||
+              // Action: Update duration while waiting
+              (
+                existing().status == 'waiting'
+                && incoming().status == 'waiting'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'durationSeconds', 'updatedAt'
+                ])
+              )
+              ||
+              // Action: Finish session
+              (
+                existing().status in ['waiting', 'active']
+                && incoming().status == 'finished'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'endedAtMs', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(sessionId)
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+
+      match /submissions/{submissionId} {
+        // Master Gate: verify parent session ownership or matching single-doc sessionId
+        allow get: if isValidId(sessionId)
+          && isValidId(submissionId)
+          && (
+            isAdmin()
+            || (isVerified() && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerUid == request.auth.uid)
+            || existing().sessionId == sessionId
+          );
+        allow list: if isVerified()
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerUid == request.auth.uid
+          );
+        // Classroom QR students can join while session is waiting or active
+        allow create: if isValidId(sessionId)
+          && isValidId(submissionId)
+          && isValidSubmission(incoming(), sessionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status in ['waiting', 'active'];
+        // Students can update answers while in_progress and session is active; terminal lock once submitted
+        allow update: if isValidId(sessionId)
+          && isValidId(submissionId)
+          && isValidSubmission(incoming(), sessionId)
+          && incoming().sessionId == existing().sessionId
+          && incoming().studentName == existing().studentName
+          && incoming().studentClass == existing().studentClass
+          && incoming().startedAtMs == existing().startedAtMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              existing().status == 'in_progress'
+              && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status == 'active'
+              && (
+                // Action: Sync progress while taking exam
+                (
+                  incoming().status == 'in_progress'
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'answers', 'score', 'correctCount', 'answeredCount', 'elapsedSeconds', 'updatedAt'
+                  ])
+                )
+                ||
+                // Action: Submit final exam (terminal state transition)
+                (
+                  incoming().status == 'submitted'
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'answers', 'score', 'correctCount', 'answeredCount',
+                    'elapsedSeconds', 'submittedAtMs', 'updatedAt'
+                  ])
+                )
+              )
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(submissionId)
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerUid == request.auth.uid
+          );
+      }
+    }
+  }
+}
